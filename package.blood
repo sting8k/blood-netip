@@ -1,0 +1,9 @@
+/// `blood_netip`: IP addresses, address and port pairs, and CIDR prefixes as small `Copy`
+/// values, with the strict parsing and the rules of Go's `net/netip`. Pure Blood: no
+/// capabilities, no FFI, no dependencies.
+Package {
+    name: "blood_netip"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    caps: []
+}

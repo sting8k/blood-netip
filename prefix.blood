@@ -1,0 +1,103 @@
+namespace blood_netip
+
+/// An IP network in CIDR form. It keeps the address it was given, so `10.0.0.5/8` can say both
+/// an interface's address and its network; `masked` clears the host bits. It never has a zone.
+///
+/// Prefixes sort by network address (IPv4 first), then length, then the address as given.
+@derive(Copy, Eq, Hash)
+pub struct Prefix {
+    priv ip: std.sys.IpAddr
+    priv bits: u8
+}
+
+/// The prefix of length `bits` at `addr`, host bits kept and any zone dropped. `Addr.prefix`
+/// clears the host bits.
+pub fn Prefix.new(addr: Addr, bits: u8) -> Prefix fails { Error } {
+    let max = addr.bit_len()
+    if bits > max { fail .PrefixTooLong { bits, max } }
+    Prefix { ip: addr.to_ip_without_zone(), bits }
+}
+
+/// Parses `10.0.0.0/8` or `2001:db8::/32`. Host bits are kept. A zone, or a length with a sign or
+/// a leading zero, is refused.
+pub fn Prefix.parse(s: str) -> Prefix fails { Malformed } {
+    Prefix.parse_bytes(s)?
+}
+
+/// `Prefix.parse` on raw bytes.
+pub fn Prefix.parse_bytes(bs: [u8]) -> Prefix fails { Malformed } {
+    let .Some(slash) = std.bytes.rfind_byte(bs, '/') else { fail Malformed { at: bs.len() } }
+    let ip = std.sys.IpAddr.parse_bytes(bs[..slash])?
+    let bits = parse_decimal(bs, slash + 1, ip_bit_len(ip).to_u64())?
+    Prefix { ip, bits: bits.to_u8() }
+}
+
+/// The address as given, host bits included.
+pub fn Prefix.addr(p: Prefix) -> Addr { Addr.from_ip(p.ip) }
+
+/// The prefix length.
+pub fn Prefix.bits(p: Prefix) -> u8 { p.bits }
+
+/// The same network with its host bits cleared.
+pub fn Prefix.masked(p: Prefix) -> Prefix { Prefix { ip: mask(p.ip, p.bits), bits: p.bits } }
+
+/// Whether `a` is in this network. IPv4 and IPv6 never match each other, IPv4-mapped addresses
+/// included: `unmap` first if they should. An address with a zone is in no prefix.
+pub fn Prefix.contains(p: Prefix, a: Addr) -> bool {
+    match (a, p.ip) {
+        (.V4(v4), .V4(net)) => mask(.V4(v4), p.bits) == mask(.V4(net), p.bits),
+        (.V6 { ip, zone }, .V6(net)) => zone.is_none() && mask(.V6(ip), p.bits) == mask(.V6(net), p.bits),
+        _ => false,
+    }
+}
+
+/// Whether the two networks share an address.
+pub fn Prefix.overlaps(p: Prefix, other: Prefix) -> bool {
+    let bits = std.num.min(p.bits, other.bits)
+    mask(p.ip, bits) == mask(other.ip, bits)
+}
+
+/// Whether the network is one address: a `/32` or, for IPv6, a `/128`.
+pub fn Prefix.is_single_ip(p: Prefix) -> bool { p.bits == ip_bit_len(p.ip) }
+
+/// `address/length`, host bits included.
+pub fn Prefix.text(p: Prefix) -> str { std.text.show(p) }
+
+impl Show for Prefix {
+    fn show(x: Self, mut s: str) {
+        Show.show(x.ip, mut s)
+        s.push("/")
+        s.push_u64(x.bits.to_u64())
+    }
+}
+
+impl Ord for Prefix {
+    fn cmp(a: Self, b: Self) -> Ordering {
+        (a.masked().ip, a.bits, a.ip).cmp((b.masked().ip, b.bits, b.ip))
+    }
+
+    fn unordered(v: Self) -> bool { false }
+}
+
+priv fn ip_bit_len(ip: std.sys.IpAddr) -> u8 {
+    match ip {
+        .V4(_) => 32,
+        .V6(_) => 128,
+    }
+}
+
+/// Clears all but the top `bits` bits of `ip`; all are kept when it has no more than that.
+priv fn mask(ip: std.sys.IpAddr, bits: u8) -> std.sys.IpAddr {
+    match ip {
+        .V4(v4) => .V4(std.sys.Ipv4Addr.from_bits(v4.bits() & (high_bits(bits) >> 32).to_u32())),
+        .V6(v6) => {
+            let low = if bits > 64 { high_bits(bits - 64) } else { 0 }
+            .V6(std.sys.Ipv6Addr { hi: v6.hi & high_bits(bits), lo: v6.lo & low })
+        },
+    }
+}
+
+/// A word with its top `n` bits set, all of them from 64 up.
+priv fn high_bits(n: u8) -> u64 {
+    if n >= 64 { std.u64.MAX } else { ~(std.u64.MAX >> n) }
+}

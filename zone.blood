@@ -1,0 +1,74 @@
+namespace blood_netip
+
+/// An IPv6 zone: the interface a scoped address belongs to, such as `en0` or `4`. It holds
+/// 1 to 16 printable ASCII characters other than space, `%`, `[`, `]`, `/` and `:`, or nothing
+/// (`Zone.NONE`). So its text cannot break out of an address, a line or a header.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Zone {
+    // The text, first byte highest, padded with NUL. The derived order is therefore the
+    // order of the text.
+    priv hi: u64
+    priv lo: u64
+}
+
+pub const Zone.NONE: Zone = Zone { hi: 0, lo: 0 }
+
+/// Parses a zone without its `%`. An empty one is refused; use `Zone.NONE`.
+pub fn Zone.parse(s: str) -> Zone fails { Malformed } {
+    Zone.parse_bytes(s)?
+}
+
+/// `Zone.parse` on raw bytes.
+pub fn Zone.parse_bytes(bs: [u8]) -> Zone fails { Malformed } {
+    if bs.is_empty() { fail Malformed { at: 0 } }
+    if bs.len() > 16 { fail Malformed { at: 16 } }
+    let packed: [u8; 16] = [0; 16]
+    for i in 0..bs.len() {
+        if !is_zone_char(bs[i]) { fail Malformed { at: i } }
+        packed[i] = bs[i]
+    }
+    Zone { hi: std.bytes.load_u64_be(packed, 0), lo: std.bytes.load_u64_be(packed, 8) }
+}
+
+priv fn is_zone_char(c: u8) -> bool {
+    c > ' ' && c <= '~' && c != '%' && c != '[' && c != ']' && c != '/' && c != ':'
+}
+
+/// The zone for a numeric `scope_id`; 0 means unscoped and gives `Zone.NONE`.
+pub fn Zone.from_scope_id(id: u32) -> Zone {
+    if id == 0 { return Zone.NONE }
+    // At most ten digits, one per byte, last digit first.
+    let hi: u64 = 0
+    let lo: u64 = 0
+    let rest = id
+    while rest > 0 {
+        lo = (lo >> 8) | (hi << 56)
+        hi = (hi >> 8) | (('0' + (rest % 10).to_u8()).to_u64() << 56)
+        rest /= 10
+    }
+    Zone { hi, lo }
+}
+
+/// The numeric `scope_id`, 0 for `Zone.NONE`. `.None` for a zone that `from_scope_id` would not
+/// give back unchanged: a name, `0`, or a number with leading zeros.
+pub fn Zone.scope_id(z: Zone) -> Option<u32> {
+    if z.is_none() { return .Some(0) }
+    let text = z.text()
+    let id = parse_decimal(text, 0, std.u32.MAX.to_u64()) catch { Malformed { .. } => return .None }
+    if id == 0 { .None } else { .Some(id.to_u32()) }
+}
+
+pub fn Zone.is_none(z: Zone) -> bool { z == Zone.NONE }
+
+/// The zone without its `%`, empty for `Zone.NONE`.
+pub fn Zone.text(z: Zone) -> str { std.text.show(z) }
+
+impl Show for Zone {
+    fn show(x: Self, mut s: str) {
+        let packed: [u8; 16] = [0; 16]
+        std.bytes.store_u64_be_slice(mut packed, 0, x.hi)
+        std.bytes.store_u64_be_slice(mut packed, 8, x.lo)
+        let end = std.bytes.find_byte(packed, 0, 16, 0)
+        s.push(std.bytes.to_str(packed[..end]) ?? "")
+    }
+}

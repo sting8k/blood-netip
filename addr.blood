@@ -1,0 +1,186 @@
+namespace blood_netip
+
+/// An IPv4 or IPv6 address, the latter with an optional zone. An IPv4-mapped IPv6 address
+/// (`::ffff:1.2.3.4`) is a `V6`; `unmap` turns it into the `V4` it stands for.
+///
+/// Addresses sort IPv4 first, then by number, then by zone, an address without one first.
+@derive(Copy, Eq, Ord, Hash)
+pub enum Addr {
+    V4(std.sys.Ipv4Addr)
+    V6 { ip: std.sys.Ipv6Addr, zone: Zone = Zone.NONE }
+}
+
+/// Parses `192.0.2.1`, `2001:db8::1` or `fe80::1%en0`. IPv4 octets with a leading zero,
+/// brackets, ports and spaces are refused.
+pub fn Addr.parse(s: str) -> Addr fails { Malformed } {
+    Addr.parse_bytes(s)?
+}
+
+/// `Addr.parse` on raw bytes.
+pub fn Addr.parse_bytes(bs: [u8]) -> Addr fails { Malformed } {
+    let percent = std.bytes.find_byte(bs, 0, bs.len(), '%')
+    if percent == bs.len() { return Addr.from_ip(std.sys.IpAddr.parse_bytes(bs)?) }
+    let ip = std.sys.Ipv6Addr.parse_bytes(bs[..percent])?
+    let zone = Zone.parse_bytes(bs[percent + 1..]) catch {
+        Malformed { at } => fail Malformed { at: percent + 1 + at }
+    }
+    .V6 { ip, zone }
+}
+
+pub fn Addr.from_ip(ip: std.sys.IpAddr) -> Addr {
+    match ip {
+        .V4(v4) => .V4(v4),
+        .V6(v6) => .V6 { ip: v6 },
+    }
+}
+
+/// The address as `std.sys` holds it, which has no place for a zone.
+pub fn Addr.to_ip_without_zone(a: Addr) -> std.sys.IpAddr {
+    match a {
+        .V4(v4) => .V4(v4),
+        .V6 { ip, .. } => .V6(ip),
+    }
+}
+
+pub fn Addr.is_4(a: Addr) -> bool { a is .V4(_) }
+
+/// Whether this is an IPv6 address, IPv4-mapped ones included.
+pub fn Addr.is_6(a: Addr) -> bool { a is .V6 { .. } }
+
+/// Whether this is an IPv4-mapped IPv6 address, in `::ffff:0:0/96`.
+pub fn Addr.is_4_in_6(a: Addr) -> bool {
+    a is .V6 { ip, .. } && ip.hi == 0 && ip.lo >> 32 == 0xffff
+}
+
+/// The IPv4 address inside an IPv4-mapped one, without its zone; any other address unchanged.
+pub fn Addr.unmap(a: Addr) -> Addr {
+    if a.is_4_in_6() && a is .V6 { ip, .. } { .V4(std.sys.Ipv4Addr.from_bits(ip.lo.to_u32())) } else { a }
+}
+
+/// The number of bits in the address: 32 or 128.
+pub fn Addr.bit_len(a: Addr) -> u8 { ip_bit_len(a.to_ip_without_zone()) }
+
+/// The zone, `Zone.NONE` for an address without one.
+pub fn Addr.zone(a: Addr) -> Zone {
+    match a {
+        .V4(_) => Zone.NONE,
+        .V6 { zone, .. } => zone,
+    }
+}
+
+/// The same address in `zone`; `Zone.NONE` removes it. IPv4 has no zones and is unchanged.
+pub fn Addr.with_zone(a: Addr, zone: Zone) -> Addr {
+    match a {
+        .V4(_) => a,
+        .V6 { ip, .. } => .V6 { ip, zone },
+    }
+}
+
+/// The address after this one in the same zone, `.None` after the last.
+pub fn Addr.next(a: Addr) -> Option<Addr> {
+    match a {
+        .V4(v4) => if v4.bits() == std.u32.MAX { .None } else { .Some(.V4(std.sys.Ipv4Addr.from_bits(v4.bits() + 1))) },
+        .V6 { ip, zone } => {
+            if ip.lo < std.u64.MAX { return .Some(.V6 { ip: std.sys.Ipv6Addr { hi: ip.hi, lo: ip.lo + 1 }, zone }) }
+            if ip.hi < std.u64.MAX { return .Some(.V6 { ip: std.sys.Ipv6Addr { hi: ip.hi + 1, lo: 0 }, zone }) }
+            .None
+        },
+    }
+}
+
+/// The address before this one in the same zone, `.None` before the first.
+pub fn Addr.prev(a: Addr) -> Option<Addr> {
+    match a {
+        .V4(v4) => if v4.bits() == 0 { .None } else { .Some(.V4(std.sys.Ipv4Addr.from_bits(v4.bits() - 1))) },
+        .V6 { ip, zone } => {
+            if ip.lo > 0 { return .Some(.V6 { ip: std.sys.Ipv6Addr { hi: ip.hi, lo: ip.lo - 1 }, zone }) }
+            if ip.hi > 0 { return .Some(.V6 { ip: std.sys.Ipv6Addr { hi: ip.hi - 1, lo: std.u64.MAX }, zone }) }
+            .None
+        },
+    }
+}
+
+/// The network of the top `bits` bits of this address, the rest cleared. A zone is dropped.
+pub fn Addr.prefix(a: Addr, bits: u8) -> Prefix fails { Error } {
+    Prefix.new(a, bits)?.masked()
+}
+
+// Every predicate below but `is_unspecified` and `is_interface_local_multicast` looks through
+// an IPv4-mapped address to the IPv4 one.
+
+/// Whether this is exactly `0.0.0.0` or `::`. As in Go, `::ffff:0.0.0.0` and `::%en0` are not,
+/// though a connect to either may still reach this host: `unmap` and drop the zone before
+/// using this as a guard.
+pub fn Addr.is_unspecified(a: Addr) -> bool {
+    match a {
+        .V4(v4) => v4.bits() == 0,
+        .V6 { ip, zone } => ip == std.sys.Ipv6Addr.UNSPECIFIED && zone.is_none(),
+    }
+}
+
+/// `127.0.0.0/8` or `::1`.
+pub fn Addr.is_loopback(a: Addr) -> bool {
+    match a.unmap() {
+        .V4(v4) => v4.bits() >> 24 == 127,
+        .V6 { ip, .. } => ip == std.sys.Ipv6Addr.LOCALHOST,
+    }
+}
+
+/// A private address: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` (RFC 1918) or `fc00::/7`
+/// (RFC 4193). Loopback and link-local addresses are not among them.
+pub fn Addr.is_private(a: Addr) -> bool {
+    match a.unmap() {
+        .V4(v4) => v4.bits() >> 24 == 10 || v4.bits() >> 20 == 0xac1 || v4.bits() >> 16 == 0xc0a8,
+        .V6 { ip, .. } => ip.hi >> 57 == 0xfc >> 1,
+    }
+}
+
+/// `224.0.0.0/4` or `ff00::/8`.
+pub fn Addr.is_multicast(a: Addr) -> bool {
+    match a.unmap() {
+        .V4(v4) => v4.bits() >> 28 == 0xe,
+        .V6 { ip, .. } => ip.hi >> 56 == 0xff,
+    }
+}
+
+/// `169.254.0.0/16` or `fe80::/10`.
+pub fn Addr.is_link_local_unicast(a: Addr) -> bool {
+    match a.unmap() {
+        .V4(v4) => v4.bits() >> 16 == 0xa9fe,
+        .V6 { ip, .. } => ip.hi >> 54 == 0xfe80 >> 6,
+    }
+}
+
+/// `224.0.0.0/24`, or an IPv6 multicast address of link-local scope (`ff02::`, any flags).
+pub fn Addr.is_link_local_multicast(a: Addr) -> bool {
+    match a.unmap() {
+        .V4(v4) => v4.bits() >> 8 == 0xe00000,
+        .V6 { ip, .. } => (ip.hi >> 48) & 0xff0f == 0xff02,
+    }
+}
+
+/// An IPv6 multicast address of interface-local scope (`ff01::`, any flags). IPv4 has none.
+pub fn Addr.is_interface_local_multicast(a: Addr) -> bool {
+    a is .V6 { ip, .. } && (ip.hi >> 48) & 0xff0f == 0xff01
+}
+
+/// Anything but an unspecified, loopback, multicast, link-local or IPv4 broadcast address.
+/// Private addresses count as global here, as they do in Go.
+pub fn Addr.is_global_unicast(a: Addr) -> bool {
+    let u = a.unmap()
+    !(u.is_unspecified() || u.is_loopback() || u.is_multicast() || u.is_link_local_unicast()
+        || u == .V4(std.sys.Ipv4Addr.from_bits(std.u32.MAX)))
+}
+
+/// Dotted decimal, or RFC 5952 text with any `%zone` after it.
+pub fn Addr.text(a: Addr) -> str { std.text.show(a) }
+
+impl Show for Addr {
+    fn show(x: Self, mut s: str) {
+        Show.show(x.to_ip_without_zone(), mut s)
+        if !x.zone().is_none() {
+            s.push("%")
+            Show.show(x.zone(), mut s)
+        }
+    }
+}

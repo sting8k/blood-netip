@@ -1,0 +1,55 @@
+namespace blood_netip
+
+/// An address and a port. Pairs sort by address, then port.
+@derive(Copy, Eq, Ord, Hash)
+pub struct AddrPort {
+    pub addr: Addr
+    pub port: u16
+}
+
+/// Parses `192.0.2.1:80` or `[2001:db8::1%en0]:80`. IPv6 needs the brackets and IPv4 must not
+/// have them. Host names, a missing port and a port with a leading zero are refused.
+pub fn AddrPort.parse(s: str) -> AddrPort fails { Malformed } {
+    AddrPort.parse_bytes(s)?
+}
+
+/// `AddrPort.parse` on raw bytes.
+pub fn AddrPort.parse_bytes(bs: [u8]) -> AddrPort fails { Malformed } {
+    let .Some(colon) = std.bytes.rfind_byte(bs, ':') else { fail Malformed { at: bs.len() } }
+    let port = parse_decimal(bs, colon + 1, std.u16.MAX.to_u64())?.to_u16()
+    if bs[0] != '[' { return AddrPort { addr: .V4(std.sys.Ipv4Addr.parse_bytes(bs[..colon])?), port } }
+    if colon < 2 || bs[colon - 1] != ']' { fail Malformed { at: colon } }
+    let addr = Addr.parse_bytes(bs[1..colon - 1]) catch { Malformed { at } => fail Malformed { at: at + 1 } }
+    if addr.is_4() { fail Malformed { at: 0 } }
+    AddrPort { addr, port }
+}
+
+/// A nonzero `scope_id` becomes a numeric zone, such as `%4`.
+pub fn AddrPort.from_socket_addr(a: std.sys.SocketAddr) -> AddrPort {
+    AddrPort { addr: Addr.from_ip(a.ip()).with_zone(Zone.from_scope_id(a.scope_id())), port: a.port() }
+}
+
+/// The address as `std.sys` connects to it. A zone with a `Zone.scope_id` becomes that
+/// number; any other fails `Error.NoScopeId`, so none is lost. For an interface name, look its
+/// number up on the host, then use `with_zone(Zone.from_scope_id(n))`.
+pub fn AddrPort.to_socket_addr(p: AddrPort) -> std.sys.SocketAddr fails { Error } {
+    match p.addr {
+        .V4(v4) => .V4 { ip: v4, port: p.port },
+        .V6 { ip, zone } => {
+            let .Some(scope_id) = zone.scope_id() else { fail .NoScopeId(zone) }
+            .V6 { ip, port: p.port, scope_id }
+        },
+    }
+}
+
+/// `address:port`, an IPv6 address in brackets.
+pub fn AddrPort.text(p: AddrPort) -> str { std.text.show(p) }
+
+impl Show for AddrPort {
+    fn show(x: Self, mut s: str) {
+        if x.addr.is_6() { s.push("[") }
+        Show.show(x.addr, mut s)
+        s.push(if x.addr.is_6() { "]:" } else { ":" })
+        s.push_u64(x.port.to_u64())
+    }
+}

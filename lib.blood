@@ -1,0 +1,24 @@
+namespace blood_netip
+
+/// What a call on a valid value can fail with. The parsers fail `std.Malformed` instead.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// A prefix length above `max`: 32 for IPv4, 128 for IPv6.
+    PrefixTooLong { bits: u8, max: u8 }
+    /// `std.sys.SocketAddr` holds a zone as a number, and this one is not one as `Zone.scope_id`
+    /// reads it: an interface name, whose number only the host knows, or a spelling like `04`.
+    NoScopeId(Zone)
+}
+
+/// Parses all of `bs[from..]` as a decimal of at most `max`: digits only, no leading zero.
+priv fn parse_decimal(bs: [u8], from: u64, max: u64) -> u64 fails { Malformed } {
+    if from == bs.len() { fail Malformed { at: from } }
+    let n: u64 = 0
+    for i in from..bs.len() {
+        let c = bs[i]
+        if c < '0' || c > '9' || (i > from && n == 0) { fail Malformed { at: i } }
+        n = n * 10 + (c - '0').to_u64()
+        if n > max { fail Malformed { at: i } }
+    }
+    n
+}
