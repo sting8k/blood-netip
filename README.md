@@ -12,6 +12,12 @@ calculating with them never uses the heap. The package needs no capabilities and
 builds on `std.sys.Ipv4Addr` and `std.sys.Ipv6Addr`, so an address goes to `std.sys.Net`
 without being parsed again.
 
+## Install
+
+```sh
+blood pkg add github:sting8k/blood-netip@v0.1.0 --name blood_netip
+```
+
 ## Use
 
 ```blood
