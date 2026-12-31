@@ -15,7 +15,7 @@ without being parsed again.
 ## Install
 
 ```sh
-blood pkg add github:sting8k/blood-netip@v0.1.0 --name blood_netip
+blood pkg add github:sting8k/blood-netip@v0.2.0 --name blood_netip
 ```
 
 ## Use
