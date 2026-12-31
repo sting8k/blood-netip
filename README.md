@@ -1,5 +1,7 @@
 # blood_netip
 
+[![BloodPkg](https://bloodpkg.org/badge/sting8k/blood-netip.svg)](https://bloodpkg.org/pkg/sting8k/blood-netip/)
+
 IP addresses, address and port pairs, and CIDR prefixes for [Blood](https://github.com/anomalyco/blood),
 with the strict parsing and the rules of Go's `net/netip`.
 
